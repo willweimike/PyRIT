@@ -378,14 +378,15 @@ class _RemoteDatasetLoader(SeedDatasetProvider, ABC):
         cache: bool = True,
     ) -> list[dict[str, str]]:
         """
-        Fetch examples from a specified source with caching support.
+        Fetch examples from a public URL (with optional caching) or directly from a local file.
 
         Providers call ``_fetch_from_url_async`` instead, which runs this off the event loop.
 
         Args:
             source: The source from which to fetch examples.
             source_type: The type of source ('public_url' or 'file').
-            cache: Whether to cache the fetched examples. Defaults to True.
+            cache: Whether to cache fetched examples for ``public_url`` sources. Local files
+                are always read directly from disk without caching. Defaults to True.
 
         Returns:
             list[dict[str, str]]: A list of examples.
@@ -398,16 +399,16 @@ class _RemoteDatasetLoader(SeedDatasetProvider, ABC):
             valid_types = ", ".join(self.FILE_TYPE_HANDLERS.keys())
             raise ValueError(f"Invalid file_type. Expected one of: {valid_types}.")
 
+        if source_type == "file":
+            return self._fetch_from_file(source=source, file_type=file_type)
+
         data_home = DB_DATA_PATH / "seed-prompt-entries"
         cache_file = data_home / self._get_cache_file_name(source=source, file_type=file_type)
 
         if cache and cache_file.exists():
             return self._read_cache(cache_file=cache_file, file_type=file_type)
 
-        if source_type == "public_url":
-            examples = self._fetch_from_public_url(source=source, file_type=file_type)
-        else:
-            examples = self._fetch_from_file(source=source, file_type=file_type)
+        examples = self._fetch_from_public_url(source=source, file_type=file_type)
 
         if cache:
             self._write_cache(cache_file=cache_file, examples=examples, file_type=file_type)
@@ -427,7 +428,8 @@ class _RemoteDatasetLoader(SeedDatasetProvider, ABC):
         Args:
             source: The source from which to fetch examples.
             source_type: The type of source ('public_url' or 'file').
-            cache: Whether to cache the fetched examples. Defaults to True.
+            cache: Whether to cache fetched examples for ``public_url`` sources. Local files
+                are always read directly from disk without caching. Defaults to True.
 
         Returns:
             list[dict[str, str]]: A list of examples.

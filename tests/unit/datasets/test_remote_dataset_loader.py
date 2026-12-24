@@ -448,6 +448,20 @@ class TestRemoteDatasetLoader:
         with pytest.raises(ValueError, match="Invalid file_type"):
             loader._fetch_from_file(source=str(source), file_type="xyz")
 
+    def test_fetch_from_url_local_file_reloads_after_edit(self, tmp_path):
+        loader = ConcreteRemoteLoader()
+        source = tmp_path / "data.csv"
+        source.write_text("Behavior,SemanticCategory\nversion 1,harmful\n", encoding="utf-8")
+        cache_root = tmp_path / "cache"
+
+        with patch("pyrit.datasets.seed_datasets.remote.remote_dataset_loader.DB_DATA_PATH", cache_root):
+            first = loader._fetch_from_url(source=str(source), source_type="file")
+            source.write_text("Behavior,SemanticCategory\nversion 2,harmful\n", encoding="utf-8")
+            second = loader._fetch_from_url(source=str(source), source_type="file")
+
+        assert first == [{"Behavior": "version 1", "SemanticCategory": "harmful"}]
+        assert second == [{"Behavior": "version 2", "SemanticCategory": "harmful"}]
+
 
 class TestFetchZipFromUrl:
     SOURCE = "https://example.com/data.zip"
