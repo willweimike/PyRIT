@@ -508,8 +508,8 @@ class TestRemoteDatasetLoader:
             assert first == [{"key": "fresh"}]
             assert not (cache_root / "seed-prompt-entries").exists()
 
-            stale_cache = cache_root / "seed-prompt-entries" / loader._get_cache_file_name(
-                source=str(source), file_type="json"
+            stale_cache = (
+                cache_root / "seed-prompt-entries" / loader._get_cache_file_name(source=str(source), file_type="json")
             )
             loader._write_cache(cache_file=stale_cache, examples=[{"key": "stale"}], file_type="json")
             second = loader._fetch_from_url(source=str(source), source_type="file", cache=True)
