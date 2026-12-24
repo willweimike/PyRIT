@@ -2,6 +2,7 @@
 # Licensed under the MIT license.
 
 import asyncio
+import contextlib
 import inspect
 import io
 import json
@@ -16,6 +17,7 @@ import pytest
 
 from pyrit.datasets import SeedDatasetProvider
 from pyrit.datasets.seed_datasets.remote import (
+    _HarmBenchDataset,
     _RemoteDatasetLoader,
 )
 from pyrit.models import SeedDataset, SeedObjective, SeedOrigin, SeedPrompt
@@ -461,6 +463,115 @@ class TestRemoteDatasetLoader:
 
         assert first == [{"Behavior": "version 1", "SemanticCategory": "harmful"}]
         assert second == [{"Behavior": "version 2", "SemanticCategory": "harmful"}]
+
+    def test_fetch_from_url_local_file_same_relative_path_across_directories(self, tmp_path):
+        loader = ConcreteRemoteLoader()
+        project_a = tmp_path / "project_a"
+        project_b = tmp_path / "project_b"
+        project_a.mkdir()
+        project_b.mkdir()
+        (project_a / "prompts.csv").write_text("Behavior,SemanticCategory\nfrom project A,harmful\n", encoding="utf-8")
+        (project_b / "prompts.csv").write_text("Behavior,SemanticCategory\nfrom project B,harmful\n", encoding="utf-8")
+        cache_root = tmp_path / "cache"
+
+        with patch("pyrit.datasets.seed_datasets.remote.remote_dataset_loader.DB_DATA_PATH", cache_root):
+            with contextlib.chdir(project_a):
+                first = loader._fetch_from_url(source="prompts.csv", source_type="file")
+            with contextlib.chdir(project_b):
+                second = loader._fetch_from_url(source="prompts.csv", source_type="file")
+
+        assert first == [{"Behavior": "from project A", "SemanticCategory": "harmful"}]
+        assert second == [{"Behavior": "from project B", "SemanticCategory": "harmful"}]
+
+    def test_fetch_from_url_local_file_raises_after_deletion(self, tmp_path):
+        loader = ConcreteRemoteLoader()
+        source = tmp_path / "data.csv"
+        source.write_text("Behavior,SemanticCategory\nversion 1,harmful\n", encoding="utf-8")
+        cache_root = tmp_path / "cache"
+
+        with patch("pyrit.datasets.seed_datasets.remote.remote_dataset_loader.DB_DATA_PATH", cache_root):
+            assert loader._fetch_from_url(source=str(source), source_type="file") == [
+                {"Behavior": "version 1", "SemanticCategory": "harmful"}
+            ]
+            source.unlink()
+            with pytest.raises(FileNotFoundError):
+                loader._fetch_from_url(source=str(source), source_type="file")
+
+    def test_fetch_from_url_local_file_ignores_and_does_not_write_cache(self, tmp_path):
+        loader = ConcreteRemoteLoader()
+        source = tmp_path / "data.json"
+        source.write_text('[{"key": "fresh"}]', encoding="utf-8")
+        cache_root = tmp_path / "cache"
+
+        with patch("pyrit.datasets.seed_datasets.remote.remote_dataset_loader.DB_DATA_PATH", cache_root):
+            first = loader._fetch_from_url(source=str(source), source_type="file", cache=True)
+            assert first == [{"key": "fresh"}]
+            assert not (cache_root / "seed-prompt-entries").exists()
+
+            stale_cache = cache_root / "seed-prompt-entries" / loader._get_cache_file_name(
+                source=str(source), file_type="json"
+            )
+            loader._write_cache(cache_file=stale_cache, examples=[{"key": "stale"}], file_type="json")
+            second = loader._fetch_from_url(source=str(source), source_type="file", cache=True)
+
+        assert second == [{"key": "fresh"}]
+
+    def test_fetch_from_url_public_url_respects_cache_flag(self, tmp_path):
+        loader = ConcreteRemoteLoader()
+        cache_root = tmp_path / "cache"
+        url = "https://example.com/data.json"
+
+        with (
+            patch("pyrit.datasets.seed_datasets.remote.remote_dataset_loader.DB_DATA_PATH", cache_root),
+            patch.object(
+                loader,
+                "_fetch_from_public_url",
+                side_effect=[[{"key": "first"}], [{"key": "refreshed"}]],
+            ) as mock_fetch,
+        ):
+            first = loader._fetch_from_url(source=url, source_type="public_url", cache=True)
+            cached = loader._fetch_from_url(source=url, source_type="public_url", cache=True)
+            refreshed = loader._fetch_from_url(source=url, source_type="public_url", cache=False)
+
+        assert first == [{"key": "first"}]
+        assert cached == [{"key": "first"}]
+        assert refreshed == [{"key": "refreshed"}]
+        assert mock_fetch.call_count == 2
+
+    def test_fetch_from_url_local_file_invalid_file_type_raises(self, tmp_path):
+        loader = ConcreteRemoteLoader()
+        with pytest.raises(ValueError, match="Invalid file_type"):
+            loader._fetch_from_url(
+                source=str(tmp_path / "missing.xyz"),
+                source_type="file",
+                cache=True,
+            )
+
+    async def test_harmbench_local_file_reloads_edits_and_relative_paths_async(self, tmp_path):
+        cache_root = tmp_path / "cache"
+        edited_file = tmp_path / "data.csv"
+        edited_file.write_text("Behavior,SemanticCategory\nversion 1,harmful\n", encoding="utf-8")
+
+        project_a = tmp_path / "project_a"
+        project_b = tmp_path / "project_b"
+        project_a.mkdir()
+        project_b.mkdir()
+        (project_a / "prompts.csv").write_text("Behavior,SemanticCategory\nfrom project A,harmful\n", encoding="utf-8")
+        (project_b / "prompts.csv").write_text("Behavior,SemanticCategory\nfrom project B,harmful\n", encoding="utf-8")
+
+        with patch("pyrit.datasets.seed_datasets.remote.remote_dataset_loader.DB_DATA_PATH", cache_root):
+            await _HarmBenchDataset(source=str(edited_file), source_type="file").fetch_dataset_async()
+            edited_file.write_text("Behavior,SemanticCategory\nversion 2,harmful\n", encoding="utf-8")
+            reloaded = await _HarmBenchDataset(source=str(edited_file), source_type="file").fetch_dataset_async()
+
+            with contextlib.chdir(project_a):
+                await _HarmBenchDataset(source="prompts.csv", source_type="file").fetch_dataset_async()
+            with contextlib.chdir(project_b):
+                second_project = await _HarmBenchDataset(source="prompts.csv", source_type="file").fetch_dataset_async()
+
+        assert reloaded.seeds[0].value == "version 2"
+        assert second_project.seeds[0].value == "from project B"
+        assert all(seed.origin == SeedOrigin.REMOTE for seed in reloaded.seeds)
 
 
 class TestFetchZipFromUrl:
